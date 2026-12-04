@@ -1,3 +1,12 @@
+// Driftward — Salvage of the Kestrel Reach, handed in by this program.
+// The game itself lives in game/: static files a desktop browser loads offline,
+// no libraries, no network — a salvage ship charts a five-world system, scans
+// planets, mines ore and chases relics to the Jump Gate. This file copies game/
+// and screenshots/ into the hand-in folder, asks the vendored make.fun library
+// to write dossier.json, and then double-checks the hand-in and prints a short
+// summary, so a missing screenshot or an empty dossier fails loudly here
+// instead of quietly at the gate.
+//
 // A working best-game-01 entry (Node 22, standard library only): the game is this directory's
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
@@ -38,17 +47,87 @@ const caps: DossierCaps = {
   game_max_bytes: 50331648,
   game_path_max_bytes: 1000,
 };
+// Set once the dossier is on disk, so the hand-in check below only runs for a
+// build that got that far; a refused dossier already exits 1 in the catch.
+let dossierReady = false;
 try {
   writeFileSync(
     join(out, 'dossier.json'),
     buildDossier(out, caps),
   );
+  dossierReady = true;
 } catch (err) {
   if (!(err instanceof DossierError)) throw err;
   // buildDossier stops at its first refusal; print every one, each path with the cap it is over, and exit 1. The
   // grader keeps a run's output from you, so a local run (above) is where you read this before you submit.
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
+}
+
+// Driftward's hand-in check: with the dossier written, look at what actually
+// landed in the output folder and report it on stdout. A hand-in with fewer
+// than three screenshots, or a dossier that never appeared, is a broken entry,
+// and this step fails loudly here, where it can still be fixed, instead of
+// quietly at the gate.
+if (dossierReady) {
+  const check = checkHandover(out);
+  if (check.problems.length > 0) {
+    for (const problem of check.problems) console.error(`hand-in: ${problem}`);
+    process.exitCode = 1;
+  } else {
+    console.log(check.lines.join('\n'));
+  }
+}
+
+/** What actually landed in the hand-in folder: the game files, the screenshots with their sizes, and the dossier. */
+function checkHandover(dir: string): { lines: string[]; problems: string[] } {
+  const lines: string[] = [];
+  const problems: string[] = [];
+  const countFiles = (root: string): number => {
+    let total = 0;
+    const walk = (path: string): void => {
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const next = join(path, entry.name);
+        if (entry.isDirectory()) walk(next);
+        else if (entry.isFile()) total += 1;
+      }
+    };
+    walk(root);
+    return total;
+  };
+  let gameFiles = 0;
+  try {
+    gameFiles = countFiles(join(dir, 'game'));
+  } catch {
+    problems.push('game/ could not be read in the hand-in');
+  }
+  lines.push(`hand-in: ${gameFiles} game files`);
+  const shotsDir = join(dir, 'screenshots');
+  const shotNames: string[] = [];
+  let shotsListed = false;
+  try {
+    for (const entry of readdirSync(shotsDir, { withFileTypes: true })) {
+      if (entry.isFile() && !entry.name.startsWith('.')) shotNames.push(entry.name);
+    }
+    shotsListed = true;
+  } catch {
+    problems.push('screenshots/ is missing from the hand-in');
+  }
+  if (shotsListed) {
+    shotNames.sort();
+    if (shotNames.length < 3) problems.push(`only ${shotNames.length} screenshot(s) in the hand-in, at least 3 are needed`);
+    if (shotNames.length > 4) problems.push(`${shotNames.length} screenshots in the hand-in, at most 4 are allowed`);
+    for (const name of shotNames) {
+      lines.push(`hand-in: screenshots/${name} (${lstatSync(join(shotsDir, name)).size.toLocaleString('en-US')} bytes)`);
+    }
+  }
+  const dossierPath = join(dir, 'dossier.json');
+  if (!existsSync(dossierPath)) {
+    problems.push('dossier.json was not written');
+  } else {
+    lines.push(`hand-in: dossier.json (${lstatSync(dossierPath).size.toLocaleString('en-US')} bytes)`);
+  }
+  return { lines, problems };
 }
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
