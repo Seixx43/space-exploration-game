@@ -103,9 +103,25 @@ export const SITE_REWARD = {
   ore: (site) => ({ ore: site.value, fuel: 0, text: `Salvaged ${site.value} ore — ${site.label}` }),
   fuel: () => ({ ore: 0, fuel: 40, text: 'Fuel cache tapped: +40 fuel' }),
   wreck: () => ({ ore: 15, fuel: 25, text: 'Derelict hauler stripped: +15 ore, +25 fuel' }),
-  anomaly: (site) => ({ ore: site.value, fuel: 0, text: `Anomaly logged: ${site.label} — +${site.value} ore` }),
   relic: (site) => ({ ore: 0, fuel: 0, text: `RELIC RECOVERED — ${site.label}` }),
 };
+
+/**
+ * What each recovered relic bolts onto the Moth, in the order the relics are
+ * found. A relic is not just a key for the gate: it changes how the ship flies.
+ */
+export const RELIC_UPGRADES = [
+  { key: 'tanks', name: 'Fuel Tanks', maxFuel: 140, fuelNow: 25 },
+  { key: 'ion', name: 'Ion Engines', thrustMul: 1.18, speedMul: 1.18 },
+  { key: 'plate', name: 'Ablative Plating', hullNow: 50, damageMul: 0.75 },
+];
+
+/**
+ * What an anomaly hides: one of four finds, fixed per site by its name, so the
+ * same run always finds the same thing in the same place. An anomaly is a small
+ * story now, not just another ore node.
+ */
+export const ANOMALY_OUTCOMES = ['cache', 'supply', 'patch', 'chart'];
 
 export const PALETTE = {
   backdrop: '#05070f',

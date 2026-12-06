@@ -339,6 +339,49 @@ export function createRenderer(canvas, seed) {
     }
   }
 
+  function drawParticles(state) {
+    for (const p of state.particles) {
+      context.globalAlpha = Math.max(0, p.life / p.maxLife) * 0.9;
+      context.fillStyle = p.color;
+      context.beginPath();
+      context.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.globalAlpha = 1;
+  }
+
+  /** The compass: an edge arrow and a NEXT line pointing at the current objective. */
+  function drawCompass(state, ui) {
+    const objective = ui.objective;
+    if (!objective || ui.mapMode) return;
+    const sx = (objective.x - camera.x) * camera.scale + view.width / 2;
+    const sy = (objective.y - camera.y) * camera.scale + view.height / 2;
+    const margin = 90;
+    const onScreen = sx > margin && sx < view.width - margin && sy > margin && sy < view.height - margin;
+    text(`NEXT ▸ ${objective.label} — ${Math.round(objective.distance).toLocaleString('en-US')}u`, view.width / 2, 58, 13, PALETTE.scan, 'center', '700');
+    if (onScreen) return;
+    // Clamp the marker to the viewport edge, inset so the label stays readable.
+    const cx = Math.max(48, Math.min(view.width - 48, sx));
+    const cy = Math.max(96, Math.min(view.height - 48, sy));
+    const angle = Math.atan2(sy - cy, sx - cx);
+    const pulse = 0.6 + 0.4 * Math.sin(ui.time * 4);
+    context.save();
+    context.translate(cx, cy);
+    context.rotate(angle);
+    context.globalAlpha = pulse;
+    context.fillStyle = PALETTE.scan;
+    context.beginPath();
+    context.moveTo(16, 0);
+    context.lineTo(-10, -11);
+    context.lineTo(-4, 0);
+    context.lineTo(-10, 11);
+    context.closePath();
+    context.fill();
+    context.restore();
+    context.globalAlpha = 1;
+    text(objective.label, cx, cy + 30, 12, PALETTE.scan, 'center', '700');
+  }
+
   function drawScan(state, time) {
     const scanning = state.scanning;
     if (!scanning) return;
@@ -393,8 +436,8 @@ export function createRenderer(canvas, seed) {
     text(`Relics ${state.relics}/3  ·  Charted ${state.charted}/5`, margin, 56, 14, PALETTE.muted, 'left');
     const barWidth = 190;
     const fuelColor = state.fuel <= 25 ? PALETTE.fuelLow : PALETTE.fuel;
-    bar(margin, 74, barWidth, 12, state.fuel / 100, fuelColor, 'FUEL', `${Math.ceil(state.fuel)}`);
-    bar(margin + barWidth + 24, 74, barWidth, 12, state.hull / 100, PALETTE.hull, 'HULL', `${Math.ceil(state.hull)}`);
+    bar(margin, 74, barWidth, 12, state.fuel / state.maxFuel, fuelColor, 'FUEL', `${Math.ceil(state.fuel)}`);
+    bar(margin + barWidth + 24, 74, barWidth, 12, state.hull / state.maxHull, PALETTE.hull, 'HULL', `${Math.ceil(state.hull)}`);
     text(`ORE  ${state.ore}`, margin + barWidth * 2 + 48, 88, 18, PALETTE.ore, 'left', '700');
     // Relic pips.
     let pipX = margin + barWidth * 2 + 48;
@@ -409,6 +452,11 @@ export function createRenderer(canvas, seed) {
       context.lineTo(x - 8, 108);
       context.closePath();
       context.fill();
+    }
+    // Upgrades the relics bolted on, so the ship's growth is visible at a glance.
+    // Kept below the RELIC RECOVERED banner (y 140), which used to strike through it.
+    if (state.upgrades.length > 0) {
+      text(`UPGRADES  ${state.upgrades.join(' · ').toUpperCase()}`, pipX, 158, 12, PALETTE.relic, 'left', '700');
     }
     const minutes = Math.floor(state.elapsed / 60);
     const seconds = Math.floor(state.elapsed % 60);
@@ -480,6 +528,14 @@ export function createRenderer(canvas, seed) {
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
   }
 
+  /** The run's grade, from its time and its haul: a reason to fly it again, faster. */
+  function winRating(state) {
+    if (state.elapsed < 180 && state.ore >= 200) return 'LEGENDARY SALVAGER — under 3:00 with 200+ ore';
+    if (state.elapsed < 240) return 'MASTER SALVAGER — under 4:00';
+    if (state.elapsed < 360) return 'SEASONED SALVAGER — under 6:00';
+    return 'REACH CHARTED — the Moth made it home';
+  }
+
   /** Paint one frame: the Reach, then the HUD and the log, then a panel for the screen. */
   function draw(state, screen, ui) {
     const mapMode = Boolean(ui.mapMode);
@@ -493,6 +549,7 @@ export function createRenderer(canvas, seed) {
       if (site.revealed && !site.collected) drawSite(site, ui.time, mapMode);
     }
     for (const rock of state.asteroids) drawAsteroid(rock);
+    drawParticles(state);
     drawShip(state, ui.time);
     drawScan(state, ui.time);
 
@@ -511,6 +568,7 @@ export function createRenderer(canvas, seed) {
       return;
     }
     drawHud(state, ui.best);
+    if (screen === SCREEN_PLAY) drawCompass(state, ui);
     drawLog(state);
     if (state.scanning) drawScanLabel(state);
     drawBanner(state);
@@ -519,7 +577,7 @@ export function createRenderer(canvas, seed) {
     } else if (screen === SCREEN_OVER) {
       drawPanel('Lost in the Reach', [state.cause, `Ore salvaged: ${state.ore}   ·   Worlds charted: ${state.charted}/5`, `Best salvage: ${ui.best} ore`], 'Press Space or click to try again');
     } else if (screen === SCREEN_WIN) {
-      drawPanel('THE REACH IS CHARTED', [`Time ${formatTime(state.elapsed)}   ·   Ore salvaged: ${state.ore}`, `Worlds charted: ${state.charted}/5   ·   Hull ${Math.ceil(state.hull)}%   ·   Fuel ${Math.ceil(state.fuel)}%`, 'The Moth jumps home with the relics aboard.'], 'Press Space or click to fly again');
+      drawPanel('THE REACH IS CHARTED', [winRating(state), `Time ${formatTime(state.elapsed)}   ·   Ore salvaged: ${state.ore}`, `Worlds charted: ${state.charted}/5   ·   Hull ${Math.ceil(state.hull)}%   ·   Fuel ${Math.ceil(state.fuel)}%`, 'The Moth jumps home with the relics aboard.'], 'Press Space or click to fly again');
     }
   }
 

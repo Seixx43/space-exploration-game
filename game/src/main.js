@@ -46,6 +46,8 @@ function saveBest(value) {
 
 function runShot(name) {
   const scene = stageShot(name, system);
+  // The compass target for the staged frame, so the shot shows what a player sees.
+  scene.ui.objective = system.currentObjective();
   // The staged state, for checking a scene from the console or a script.
   window.__shot = { screen: scene.screen, state: system.state };
   let painted = 0;
@@ -166,7 +168,11 @@ function runGame() {
     } else {
       accumulator = 0;
     }
-    renderer.draw(system.state, screen, { best, mapMode, snapCamera: false, time: now / 1000 });
+    renderer.draw(system.state, screen, {
+      best, mapMode, snapCamera: false, time: now / 1000,
+      // The compass target, fresh every frame; the renderer draws it on the play screen.
+      objective: screen === SCREEN_PLAY ? system.currentObjective() : null,
+    });
   }
 
   // Leaving the tab pauses a running game rather than letting fuel burn unseen.

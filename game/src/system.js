@@ -3,8 +3,8 @@
 // step() advances one fixed step and returns what happened as bit flags, so the caller can
 // react (sounds, announcements) without the system knowing about screens or sound.
 import {
-  ASTEROID_COUNT, COLLECT_RADIUS, FUEL, GATE, HULL, PLANETS, RELICS_TO_WIN,
-  SCAN, SHIP, SITE_REWARD, STAR, WORLD,
+  ANOMALY_OUTCOMES, ASTEROID_COUNT, COLLECT_RADIUS, FUEL, GATE, HULL, PLANETS, RELIC_UPGRADES,
+  RELICS_TO_WIN, SCAN, SHIP, SITE_REWARD, STAR, WORLD,
 } from './config.js';
 import { createShip } from './ship.js';
 import { createLog, LOG_BAD, LOG_GOOD, LOG_INFO, LOG_RELIC } from './log.js';
@@ -32,7 +32,14 @@ export function createSystem(random) {
     asteroids: [],
     gate: { x: 0, y: 0 },
     fuel: FUEL.max,
+    maxFuel: FUEL.max,
     hull: HULL.max,
+    maxHull: HULL.max,
+    thrustMul: 1,
+    speedMul: 1,
+    damageMul: 1,
+    upgrades: [],
+    particles: [],
     ore: 0,
     relics: 0,
     charted: 0,
@@ -47,6 +54,42 @@ export function createSystem(random) {
     bannerTime: 0,
     fuelWarned: false,
   };
+
+  /** A small hash so an anomaly's find is fixed by its name, run after run. */
+  function hashLabel(label) {
+    let h = 0;
+    for (let index = 0; index < label.length; index += 1) h = (h * 31 + label.charCodeAt(index)) | 0;
+    return Math.abs(h);
+  }
+
+  /** Throw sparks, exhaust or salvage glints into the world; the renderer draws them. */
+  function spawnParticles(x, y, count, color, speed, life, size) {
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const v = speed * (0.3 + Math.random() * 0.7);
+      state.particles.push({
+        x, y,
+        vx: Math.cos(angle) * v,
+        vy: Math.sin(angle) * v,
+        life: life * (0.6 + Math.random() * 0.4),
+        maxLife: life,
+        color,
+        size: size * (0.6 + Math.random() * 0.8),
+      });
+    }
+    if (state.particles.length > 400) state.particles.splice(0, state.particles.length - 400);
+  }
+
+  function updateParticles(dt) {
+    for (const p of state.particles) {
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 1 - 1.6 * dt;
+      p.vy *= 1 - 1.6 * dt;
+      p.life -= dt;
+    }
+    state.particles = state.particles.filter((p) => p.life > 0);
+  }
 
   function placePlanets() {
     state.planets = PLANETS.map((def) => ({
@@ -98,7 +141,14 @@ export function createSystem(random) {
     state.gate.y = STAR.y + Math.sin(GATE.angle) * GATE.orbit;
     shipApi.reset(state.gate.x + 60, state.gate.y, GATE.angle + Math.PI / 2);
     state.fuel = FUEL.start;
+    state.maxFuel = FUEL.max;
     state.hull = HULL.max;
+    state.maxHull = HULL.max;
+    state.thrustMul = 1;
+    state.speedMul = 1;
+    state.damageMul = 1;
+    state.upgrades = [];
+    state.particles = [];
     state.ore = 0;
     state.relics = 0;
     state.charted = 0;
@@ -115,6 +165,39 @@ export function createSystem(random) {
     log.add('Salvage run 7 — the Moth enters the Kestrel Reach.', LOG_INFO, 0);
     log.add('Chart all five worlds. Three relic beacons wait out there.', LOG_INFO, 0);
     log.add('Fuel is life: burn it on routes that pay.', LOG_INFO, 0);
+  }
+
+  /**
+   * Where the pilot should fly next: the nearest uncharted world, then the
+   * nearest relic still out there, then the Jump Gate once all three are aboard.
+   * The compass in the HUD points at it.
+   */
+  function currentObjective() {
+    let best = null;
+    let bestDistance = Infinity;
+    for (const planet of state.planets) {
+      if (planet.charted) continue;
+      const d = distance(ship.x, ship.y, planet.x, planet.y);
+      if (d < bestDistance) {
+        bestDistance = d;
+        best = { x: planet.x, y: planet.y, label: `SCAN ${planet.name.toUpperCase()}`, distance: d };
+      }
+    }
+    if (best) return best;
+    for (const site of state.sites) {
+      if (site.type !== 'relic' || site.collected) continue;
+      const d = distance(ship.x, ship.y, site.x, site.y);
+      if (d < bestDistance) {
+        bestDistance = d;
+        best = { x: site.x, y: site.y, label: `RELIC — ${site.label.toUpperCase()}`, distance: d };
+      }
+    }
+    if (best) return best;
+    return {
+      x: state.gate.x, y: state.gate.y,
+      label: 'JUMP GATE',
+      distance: distance(ship.x, ship.y, state.gate.x, state.gate.y),
+    };
   }
 
   function nearestPlanet(x, y) {
@@ -175,16 +258,70 @@ export function createSystem(random) {
     log.add(`  ${planet.name} hides: ${names}.`, LOG_INFO, state.elapsed);
   }
 
+  /** An anomaly is a find, not an ore node: a cache, a supply pod, a hull patch, or a star chart. */
+  function collectAnomaly(site) {
+    const outcome = ANOMALY_OUTCOMES[hashLabel(site.label) % ANOMALY_OUTCOMES.length];
+    if (outcome === 'supply') {
+      state.fuel = Math.min(state.maxFuel, state.fuel + 40);
+      log.add(`Frozen supply pod: +40 fuel — ${site.label}`, LOG_GOOD, state.elapsed);
+    } else if (outcome === 'patch') {
+      state.hull = Math.min(state.maxHull, state.hull + 30);
+      log.add(`Hull patch kit found: +30 hull — ${site.label}`, LOG_GOOD, state.elapsed);
+    } else if (outcome === 'chart') {
+      // A star chart jumps the queue: it reveals the next uncharted world's sites
+      // before the ship ever scans it. When the Reach is already charted it is ore.
+      const target = state.planets.find((planet) => !planet.charted);
+      if (target) {
+        for (const other of state.sites) {
+          if (other.planet === target.name) other.revealed = true;
+        }
+        log.add(`Star chart decoded: ${target.name}'s sites revealed — ${site.label}`, LOG_GOOD, state.elapsed);
+      } else {
+        state.ore += 40;
+        log.add(`Star chart decoded: the Reach is already charted — +40 ore — ${site.label}`, LOG_GOOD, state.elapsed);
+      }
+    } else {
+      state.ore += 40;
+      log.add(`Signal cache cracked: +40 ore — ${site.label}`, LOG_GOOD, state.elapsed);
+    }
+    spawnParticles(site.x, site.y, 14, '#c9a7ff', 90, 0.7, 3);
+    return EVENT_COLLECT;
+  }
+
+  /** A relic bolts an upgrade onto the Moth, in the order the relics are found. */
+  function applyRelicUpgrade() {
+    const upgrade = RELIC_UPGRADES[state.relics - 1];
+    if (!upgrade) return;
+    state.upgrades.push(upgrade.name);
+    if (upgrade.maxFuel) {
+      state.maxFuel = upgrade.maxFuel;
+      state.fuel = Math.min(state.maxFuel, state.fuel + upgrade.fuelNow);
+      log.add(`RELIC I — Fuel Tanks fitted: max fuel ${upgrade.maxFuel}, +${upgrade.fuelNow} fuel`, LOG_RELIC, state.elapsed);
+    } else if (upgrade.thrustMul) {
+      state.thrustMul = upgrade.thrustMul;
+      state.speedMul = upgrade.speedMul;
+      log.add('RELIC II — Ion Engines fitted: +18% thrust and top speed', LOG_RELIC, state.elapsed);
+    } else if (upgrade.hullNow) {
+      state.hull = Math.min(state.maxHull, state.hull + upgrade.hullNow);
+      state.damageMul = upgrade.damageMul;
+      log.add('RELIC III — Ablative Plating fitted: hull +50, damage taken -25%', LOG_RELIC, state.elapsed);
+    }
+  }
+
   function collectSite(site) {
     site.collected = true;
+    if (site.type === 'anomaly') return collectAnomaly(site);
     const reward = SITE_REWARD[site.type](site);
     state.ore += reward.ore;
-    state.fuel = Math.min(FUEL.max, state.fuel + reward.fuel);
+    state.fuel = Math.min(state.maxFuel, state.fuel + reward.fuel);
     log.add(reward.text, site.type === 'relic' ? LOG_RELIC : LOG_GOOD, state.elapsed);
+    spawnParticles(site.x, site.y, 14, site.type === 'relic' ? '#c9a7ff' : '#f2c94c', 90, 0.7, 3);
     if (site.type === 'relic') {
       state.relics += 1;
       state.banner = 'RELIC RECOVERED';
       state.bannerTime = 2.5;
+      spawnParticles(site.x, site.y, 30, '#e8c9ff', 160, 1.1, 4);
+      applyRelicUpgrade();
       if (state.relics >= RELICS_TO_WIN) {
         log.add('All three relics aboard — reach the Jump Gate to go home!', LOG_RELIC, state.elapsed);
       }
@@ -195,8 +332,9 @@ export function createSystem(random) {
 
   function damageHull(amount, cause) {
     if (state.invulnerable > 0 || state.over) return 0;
-    state.hull = Math.max(0, state.hull - amount);
+    state.hull = Math.max(0, state.hull - Math.round(amount * state.damageMul));
     state.invulnerable = HULL.invulnerable;
+    spawnParticles(ship.x, ship.y, 18, '#ffb347', 170, 0.6, 3);
     log.add(cause, LOG_BAD, state.elapsed);
     if (state.hull <= 0) {
       state.over = true;
@@ -214,8 +352,19 @@ export function createSystem(random) {
     if (state.bannerTime > 0) state.bannerTime = Math.max(0, state.bannerTime - dt);
     if (state.invulnerable > 0) state.invulnerable = Math.max(0, state.invulnerable - dt);
 
-    const burning = shipApi.step(dt, controls);
-    if (burning) state.fuel -= FUEL.thrustDrain * dt;
+    const burning = shipApi.step(dt, controls, {
+      thrust: SHIP.thrust * state.thrustMul,
+      maxSpeed: SHIP.maxSpeed * state.speedMul,
+    });
+    if (burning) {
+      state.fuel -= FUEL.thrustDrain * dt;
+      // Exhaust glints trail the engine while it burns.
+      spawnParticles(
+        ship.x - Math.cos(ship.angle) * 16, ship.y - Math.sin(ship.angle) * 16,
+        2, '#ffb347', 40, 0.45, 2.5,
+      );
+    }
+    updateParticles(dt);
     if (controls.brake) state.fuel -= FUEL.brakeDrain * dt;
     if (state.fuel <= FUEL.lowWarn && !state.fuelWarned) {
       state.fuelWarned = true;
@@ -329,5 +478,5 @@ export function createSystem(random) {
   }
 
   reset();
-  return { state, reset, step, requestScan, scanAt, nearestPlanet };
+  return { state, reset, step, requestScan, scanAt, nearestPlanet, currentObjective };
 }

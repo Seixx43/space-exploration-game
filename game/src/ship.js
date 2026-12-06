@@ -27,15 +27,19 @@ export function createShip(startX, startY, startAngle) {
 
   /**
    * One fixed step. `controls` is { thrust, brake, turn } with turn -1, 0 or 1.
-   * Returns true while the engine is burning, so the caller can drain fuel and hum.
+   * `mods` optionally overrides thrust and top speed (relic upgrades): without it
+   * the ship flies on its base numbers. Returns true while the engine is burning,
+   * so the caller can drain fuel and hum.
    */
-  function step(dt, controls) {
+  function step(dt, controls, mods) {
+    const thrust = mods?.thrust ?? SHIP.thrust;
+    const maxSpeed = mods?.maxSpeed ?? SHIP.maxSpeed;
     ship.angle += controls.turn * SHIP.turn * dt;
     ship.thrusting = controls.thrust;
     ship.braking = controls.brake;
     if (controls.thrust) {
-      ship.vx += Math.cos(ship.angle) * SHIP.thrust * dt;
-      ship.vy += Math.sin(ship.angle) * SHIP.thrust * dt;
+      ship.vx += Math.cos(ship.angle) * thrust * dt;
+      ship.vy += Math.sin(ship.angle) * thrust * dt;
     }
     if (controls.brake) {
       const speed = Math.hypot(ship.vx, ship.vy);
@@ -50,9 +54,9 @@ export function createShip(startX, startY, startAngle) {
     ship.vx *= drag;
     ship.vy *= drag;
     const speed = Math.hypot(ship.vx, ship.vy);
-    if (speed > SHIP.maxSpeed) {
-      ship.vx = (ship.vx / speed) * SHIP.maxSpeed;
-      ship.vy = (ship.vy / speed) * SHIP.maxSpeed;
+    if (speed > maxSpeed) {
+      ship.vx = (ship.vx / speed) * maxSpeed;
+      ship.vy = (ship.vy / speed) * maxSpeed;
     }
     ship.x += ship.vx * dt;
     ship.y += ship.vy * dt;
